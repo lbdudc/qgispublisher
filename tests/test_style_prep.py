@@ -78,5 +78,6 @@ class MixColorTests(unittest.TestCase):
         self.assertEqual(style_prep.mix_hex((255, 255, 178, 255), (189, 0, 38, 255)), (222, 128, 108, 255))
 
 
+
 if __name__ == "__main__":
     unittest.main()

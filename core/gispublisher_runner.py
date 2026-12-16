@@ -337,8 +337,7 @@ class GISPublisherRunner(QObject):
             dest_sld = os.path.join(dest_dir, plan.staged_basename + ".sld")
             # What QGIS's SLD export cannot carry (a heatmap, a gradient fill, a nested ELSE
             # rule, a label expression...) is approximated on a copy of the layer first
-            style_layer, style_notes = style_prep.prepare_vector_layer(export_source, label_plan)
-            sld_ok, sld_message = _export_sld(style_layer, dest_sld)
+            style_notes, sld_ok, sld_message = self._write_style(export_source, label_plan, dest_sld)
             self.sld_results.append((layer.name(), sld_ok, sld_message))
             for note in style_notes:
                 self.log_lines.append(f"[STYLE] {layer.name()}: {note}")
@@ -346,6 +345,7 @@ class GISPublisherRunner(QObject):
                 if plan.sld_rename_map:
                     shapefile_io.rewrite_sld_field_references(dest_sld, plan.sld_rename_map)
                 shapefile_io.rewrite_unsupported_marks(dest_sld)
+                shapefile_io.rewrite_hatches(dest_sld)
                 shapefile_io.clamp_graphic_margins(dest_sld)
                 shapefile_io.rename_sld_functions(dest_sld)
 
@@ -416,6 +416,15 @@ class GISPublisherRunner(QObject):
             with open(sidecar_file, "w", encoding="utf-8") as f:
                 json.dump(wms_requests, f)
 
+    def _write_style(self, export_source, label_plan, dest_sld):
+        """Write the SLD of one vector layer. Returns (notes, ok, message)."""
+        with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as image_dir:
+            style_layer, notes = style_prep.prepare_vector_layer(export_source, label_plan, image_dir)
+            ok, message = _export_sld(style_layer, dest_sld)
+            if ok:
+                shapefile_io.inline_graphics(dest_sld, image_dir)
+        return notes, ok, message
+
     def _stage_live_layer(self, layer, descriptor, plan, dest_dir, tree_info):
         """Stage `layer` as a live source (sidecar + style, no data). False when it cannot be one:
         the caller then exports it as a copy like any other layer, after a warning."""
@@ -444,6 +453,7 @@ class GISPublisherRunner(QObject):
             self.log_lines.append(f"[STYLE] {layer.name()}: {note}")
         if sld_ok:
             shapefile_io.rewrite_unsupported_marks(dest_sld)
+            shapefile_io.rewrite_hatches(dest_sld)
             shapefile_io.clamp_graphic_margins(dest_sld)
             shapefile_io.rename_sld_functions(dest_sld)
         entry = project_manifest.build_layer_entry(descriptor, plan.staged_basename, tree_info.get(layer.id()))

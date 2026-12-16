@@ -8,6 +8,7 @@ stay in sync with it.
 """
 
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -403,6 +404,85 @@ class ClampGraphicMarginsTests(unittest.TestCase):
         changed, text = shapefile_io.clamp_margins_text(self.SLD.format(size=10, margin="8"))
         self.assertFalse(changed)
         self.assertIn('graphic-margin">8<', text)
+
+
+class RewriteHatchTests(unittest.TestCase):
+    SLD = (
+        "<se:GraphicFill><se:Graphic><se:Mark><se:WellKnownName>shape://horline</se:WellKnownName>"
+        '<se:Stroke><se:SvgParameter name="stroke">#b22222</se:SvgParameter></se:Stroke></se:Mark>'
+        "<se:Size>12</se:Size>{rotation}</se:Graphic></se:GraphicFill>"
+    )
+
+    def _rewrite(self, angle):
+        rotation = f"<se:Rotation><ogc:Literal>{angle}</ogc:Literal></se:Rotation>" if angle is not None else ""
+        return shapefile_io.rewrite_hatches_text(self.SLD.format(rotation=rotation))
+
+    def test_diagonal_becomes_a_slash_in_a_tile_that_keeps_the_spacing(self):
+        changed, text = self._rewrite(45)
+        self.assertTrue(changed)
+        self.assertIn("shape://slash<", text)
+        self.assertIn("<se:Size>17</se:Size>", text)
+        self.assertNotIn("Rotation", text)
+
+    def test_other_diagonal_becomes_a_backslash(self):
+        _, text = self._rewrite(135)
+        self.assertIn("shape://backslash<", text)
+
+    def test_vertical_keeps_the_spacing(self):
+        _, text = self._rewrite(90)
+        self.assertIn("shape://vertline<", text)
+        self.assertIn("<se:Size>12</se:Size>", text)
+
+    def test_opposite_directions_are_the_same_line(self):
+        _, text = self._rewrite(225)
+        self.assertIn("shape://slash<", text)
+
+    def test_horizontal_is_untouched(self):
+        self.assertFalse(self._rewrite(None)[0])
+
+    def test_an_angle_without_a_tiling_shape_is_untouched(self):
+        self.assertFalse(self._rewrite(30)[0])
+
+    def test_a_rotated_point_symbol_is_untouched(self):
+        sld = "<se:Graphic><se:Mark><se:WellKnownName>horline</se:WellKnownName></se:Mark><se:Size>12</se:Size></se:Graphic>"
+        self.assertFalse(shapefile_io.rewrite_hatches_text(sld)[0])
+
+
+class InlineExternalGraphicsTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.png = os.path.join(self.folder, "marker.png")
+        with open(self.png, "wb") as f:
+            f.write(b"\x89PNG fake")
+
+    def _sld(self, href):
+        return (
+            "<se:Graphic><se:ExternalGraphic>"
+            f'<se:OnlineResource xlink:type="simple" xlink:href="{href}"/>'
+            "<se:Format>image/png</se:Format></se:ExternalGraphic><se:Size>20</se:Size></se:Graphic>"
+        )
+
+    def test_an_image_from_the_given_folder_is_written_into_the_sld(self):
+        changed, text = shapefile_io.inline_graphics_text(self._sld(self.png), self.folder)
+        self.assertTrue(changed)
+        self.assertIn('<se:InlineContent encoding="base64">iVBORyBmYWtl</se:InlineContent>', text)
+        self.assertNotIn("OnlineResource", text)
+
+    def test_a_file_url_is_understood(self):
+        changed, _ = shapefile_io.inline_graphics_text(self._sld("file://" + self.png), self.folder)
+        self.assertTrue(changed)
+
+    def test_a_file_outside_the_folder_is_never_read(self):
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other)
+        outside = os.path.join(other, "secret.png")
+        with open(outside, "wb") as f:
+            f.write(b"secret")
+        self.assertFalse(shapefile_io.inline_graphics_text(self._sld(outside), self.folder)[0])
+
+    def test_a_remote_image_is_untouched(self):
+        self.assertFalse(shapefile_io.inline_graphics_text(self._sld("https://example.org/a.png"), self.folder)[0])
 
 
 class RenameFunctionsTests(unittest.TestCase):
