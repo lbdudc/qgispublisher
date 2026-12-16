@@ -6,6 +6,7 @@ covered directly by tests/test_shapefile_io.py without a QGIS runtime.
 """
 
 import base64
+import html
 import os
 import re
 import struct
@@ -371,7 +372,7 @@ def inline_graphics_text(text, folder):
 
     def inline(match):
         nonlocal changed
-        path = os.path.realpath(match.group(2))
+        path = os.path.realpath(html.unescape(match.group(2)))
         if os.path.dirname(path) != root or not os.path.isfile(path):
             return match.group(0)
         with open(path, "rb") as f:
@@ -385,18 +386,18 @@ def inline_graphics_text(text, folder):
 
 
 def inline_graphics(sld_path, folder):
-    """Apply ``inline_graphics_text`` to a staged SLD file in place."""
-    if not folder or not os.path.isfile(sld_path):
-        return
+    """Apply ``inline_graphics_text`` to a staged SLD file in place. False when the SLD could
+    not be checked or still points at a file of ``folder``, which the caller is about to delete."""
     try:
         with open(sld_path, "r", encoding="utf-8") as f:
             text = f.read()
+        changed, new_text = inline_graphics_text(text, folder)
+        if changed:
+            with open(sld_path, "w", encoding="utf-8") as f:
+                f.write(new_text)
+        return not any(name in new_text for name in os.listdir(folder))
     except OSError:
-        return
-    changed, new_text = inline_graphics_text(text, folder)
-    if changed:
-        with open(sld_path, "w", encoding="utf-8") as f:
-            f.write(new_text)
+        return False
 
 
 # QGIS writes an expression function under its own name inside a filter; GeoServer knows

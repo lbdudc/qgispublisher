@@ -79,5 +79,10 @@ class MixColorTests(unittest.TestCase):
 
 
 
+class ExportableSymbolLayerTests(unittest.TestCase):
+    def test_a_raster_marker_of_the_project_is_not_exported_as_it_is(self):
+        self.assertNotIn("RasterMarker", style_prep._EXPORTABLE_SYMBOL_LAYERS)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -469,6 +469,42 @@ class InlineExternalGraphicsTests(unittest.TestCase):
         self.assertIn('<se:InlineContent encoding="base64">iVBORyBmYWtl</se:InlineContent>', text)
         self.assertNotIn("OnlineResource", text)
 
+    def test_an_xml_escaped_path_is_understood(self):
+        folder = os.path.join(self.folder, "maps & data")
+        os.mkdir(folder)
+        png = os.path.join(folder, "marker.png")
+        shutil.copy(self.png, png)
+        changed, text = shapefile_io.inline_graphics_text(self._sld(png.replace("&", "&amp;")), folder)
+        self.assertTrue(changed)
+        self.assertNotIn("OnlineResource", text)
+
+    def test_an_escaped_path_out_of_the_folder_is_never_read(self):
+        folder = os.path.join(self.folder, "images")
+        os.mkdir(folder)
+        href = folder + "/&#46;&#46;/marker.png"
+        self.assertFalse(shapefile_io.inline_graphics_text(self._sld(href), folder)[0])
+
+    def _inline_file(self, text):
+        folder = os.path.join(self.folder, "images")
+        os.mkdir(folder)
+        shutil.copy(self.png, folder)
+        sld = os.path.join(self.folder, "style.sld")
+        with open(sld, "w", encoding="utf-8") as f:
+            f.write(text.replace("FOLDER", folder))
+        return shapefile_io.inline_graphics(sld, folder)
+
+    def test_an_embedded_image_is_reported_as_done(self):
+        self.assertTrue(self._inline_file(self._sld("FOLDER/marker.png")))
+
+    def test_an_image_left_as_a_reference_is_reported(self):
+        self.assertFalse(self._inline_file(self._sld("FOLDER/marker.png?size=2")))
+
+    def test_an_sld_without_images_is_reported_as_done(self):
+        self.assertTrue(self._inline_file("<se:Mark/>"))
+
+    def test_an_sld_that_cannot_be_read_is_reported(self):
+        self.assertFalse(shapefile_io.inline_graphics(os.path.join(self.folder, "missing.sld"), self.folder))
+
     def test_a_file_url_is_understood(self):
         changed, _ = shapefile_io.inline_graphics_text(self._sld("file://" + self.png), self.folder)
         self.assertTrue(changed)
