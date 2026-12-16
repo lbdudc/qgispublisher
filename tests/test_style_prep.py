@@ -79,6 +79,38 @@ class MixColorTests(unittest.TestCase):
 
 
 
+class HeatmapSldTests(unittest.TestCase):
+    STOPS = [(0.0, (255, 255, 255, 0)), (0.5, (240, 120, 120, 128)), (1.0, (215, 25, 28, 255))]
+
+    def test_it_is_a_well_formed_heatmap_transformation(self):
+        import xml.etree.ElementTree as ET
+
+        text = style_prep.heatmap_sld_text("crimes", 40, self.STOPS)
+        ET.fromstring(text)
+        self.assertIn('name="vec:Heatmap"', text)
+        self.assertIn("<ogc:Literal>40</ogc:Literal>", text)
+
+    def test_the_ramp_becomes_the_color_map(self):
+        text = style_prep.heatmap_sld_text("crimes", 40, self.STOPS)
+        self.assertIn('color="#ffffff" quantity="0" opacity="0"', text)
+        self.assertIn('color="#d7191c" quantity="1" opacity="1"', text)
+
+    def test_a_weight_field_is_passed_on(self):
+        text = style_prep.heatmap_sld_text("crimes", 40, self.STOPS, weight="count")
+        self.assertIn("weightAttr", text)
+        self.assertIn("<ogc:Literal>count</ogc:Literal>", text)
+        self.assertNotIn("weightAttr", style_prep.heatmap_sld_text("crimes", 40, self.STOPS))
+
+    def test_names_are_escaped(self):
+        text = style_prep.heatmap_sld_text("a<b&c", 40, self.STOPS)
+        self.assertIn("a&lt;b&amp;c", text)
+
+    def test_it_is_sld_1_0_so_geoserver_reads_the_transformation(self):
+        text = style_prep.heatmap_sld_text("crimes", 40, self.STOPS)
+        self.assertIn('version="1.0.0"', text)
+        self.assertNotIn("xmlns:se", text)
+
+
 class ExportableSymbolLayerTests(unittest.TestCase):
     def test_a_raster_marker_of_the_project_is_not_exported_as_it_is(self):
         self.assertNotIn("RasterMarker", style_prep._EXPORTABLE_SYMBOL_LAYERS)

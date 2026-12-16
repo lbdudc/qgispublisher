@@ -9,6 +9,9 @@ All notable changes to this project will be documented in this file.
 - **SVG and font markers** are published as they look in QGIS (drawn to an image and embedded in the style) instead of as plain shapes of the same colour.
 - **Gradient fills** were not simplified on QGIS 4, so the layer lost its style.
 
+### Added
+- **Heatmaps** are published as heatmaps, computed by the web app's map server with the QGIS radius and colours, instead of as semi-transparent points. *(mini-lps)*
+
 ## [0.5.2] - 2026-09-26
 
 ### Fixed
