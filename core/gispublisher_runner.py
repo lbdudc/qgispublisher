@@ -298,6 +298,8 @@ class GISPublisherRunner(QObject):
             if not ok:
                 continue
             for code in plan.warnings:
+                if code == layer_export.WARN_UNSTYLABLE_RENDERER and style_prep.heatmap_sld(layer, layer.name()):
+                    continue
                 self.log_lines.append(f"[WARN] {layer.name()}: {code}")
 
             # See project_manifest.remap_field_aliases: an alias for a field
@@ -337,7 +339,7 @@ class GISPublisherRunner(QObject):
             dest_sld = os.path.join(dest_dir, plan.staged_basename + ".sld")
             # What QGIS's SLD export cannot carry (a heatmap, a gradient fill, a nested ELSE
             # rule, a label expression...) is approximated on a copy of the layer first
-            style_notes, sld_ok, sld_message = self._write_style(export_source, label_plan, dest_sld)
+            style_notes, sld_ok, sld_message = self._write_style(layer, plan, export_source, label_plan, dest_sld)
             self.sld_results.append((layer.name(), sld_ok, sld_message))
             for note in style_notes:
                 self.log_lines.append(f"[STYLE] {layer.name()}: {note}")
@@ -416,8 +418,17 @@ class GISPublisherRunner(QObject):
             with open(sidecar_file, "w", encoding="utf-8") as f:
                 json.dump(wms_requests, f)
 
-    def _write_style(self, export_source, label_plan, dest_sld):
+    def _write_style(self, layer, plan, export_source, label_plan, dest_sld):
         """Write the SLD of one vector layer. Returns (notes, ok, message)."""
+        heatmap = style_prep.heatmap_sld(layer, layer.name(), plan.sld_rename_map)
+        if heatmap is not None:
+            text, note = heatmap
+            try:
+                with open(dest_sld, "w", encoding="utf-8") as f:
+                    f.write(text)
+            except OSError as e:
+                return [], False, str(e)
+            return [note], True, ""
         with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as image_dir:
             style_layer, notes = style_prep.prepare_vector_layer(export_source, label_plan, image_dir)
             ok, message = _export_sld(style_layer, dest_sld)

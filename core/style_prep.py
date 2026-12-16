@@ -25,6 +25,10 @@ _EXPORTABLE_SYMBOL_LAYERS = frozenset({
 
 NOTE_WRAPPER = "{kind} symbology is drawn as its plain symbols"
 NOTE_HEATMAP = "the heatmap is drawn as semi-transparent points"
+NOTE_HEATMAP_SERVER = (
+    "the heatmap is computed by GeoServer for the visible area; its radius and colours are kept, "
+    "other heatmap options (maximum value, expressions as weight) are not"
+)
 NOTE_UNKNOWN_RENDERER = "the {kind} renderer is drawn with a single default symbol"
 NOTE_GRADIENT = "a gradient fill is drawn as a solid fill of its middle colour"
 NOTE_SVG = "SVG symbols are drawn as plain shapes of the same colour (GeoServer cannot read the QGIS SVG library)"
@@ -128,11 +132,102 @@ def mix_hex(color_a, color_b, weight=0.5):
     return tuple(int(round(a + (b - a) * weight)) for a, b in zip(color_a, color_b))
 
 
+_HEATMAP_SLD = """<?xml version="1.0" encoding="UTF-8"?>
+<StyledLayerDescriptor version="1.0.0" xmlns="http://www.opengis.net/sld" xmlns:ogc="http://www.opengis.net/ogc">
+  <NamedLayer>
+    <Name>{name}</Name>
+    <UserStyle>
+      <FeatureTypeStyle>
+        <Transformation>
+          <ogc:Function name="vec:Heatmap">
+{parameters}
+          </ogc:Function>
+        </Transformation>
+        <Rule>
+          <RasterSymbolizer>
+            <ColorMap type="ramp">
+{entries}
+            </ColorMap>
+          </RasterSymbolizer>
+        </Rule>
+      </FeatureTypeStyle>
+    </UserStyle>
+  </NamedLayer>
+</StyledLayerDescriptor>
+"""
+
+
+def _heatmap_parameter(name, value=""):
+    return (
+        '            <ogc:Function name="parameter">'
+        f"<ogc:Literal>{name}</ogc:Literal>{value}</ogc:Function>"
+    )
+
+
+def heatmap_sld_text(name, radius, stops, weight=None):
+    """An SLD that has GeoServer compute a heatmap (``vec:Heatmap``, WPS extension).
+
+    ``radius`` is in pixels and ``stops`` is ``[(position, (r, g, b, a))]`` with positions
+    from 0 to 1. SLD 1.0 on purpose: that is where GeoServer reads ``Transformation``.
+    """
+    from xml.sax.saxutils import escape  # nosec B406 - escaping text, nothing is parsed
+
+    def env(key):
+        return f'<ogc:Function name="env"><ogc:Literal>{key}</ogc:Literal></ogc:Function>'
+
+    parameters = [_heatmap_parameter("data")]
+    if weight:
+        parameters.append(_heatmap_parameter("weightAttr", f"<ogc:Literal>{escape(weight)}</ogc:Literal>"))
+    parameters += [
+        _heatmap_parameter("radiusPixels", f"<ogc:Literal>{int(round(radius))}</ogc:Literal>"),
+        _heatmap_parameter("pixelsPerCell", "<ogc:Literal>2</ogc:Literal>"),
+        _heatmap_parameter("outputBBOX", env("wms_bbox")),
+        _heatmap_parameter("outputWidth", env("wms_width")),
+        _heatmap_parameter("outputHeight", env("wms_height")),
+    ]
+    entries = [
+        f'              <ColorMapEntry color="#{r:02x}{g:02x}{b:02x}" quantity="{pos:.3g}" opacity="{a / 255:.3g}"/>'
+        for pos, (r, g, b, a) in stops
+    ]
+    return _HEATMAP_SLD.format(name=escape(name), parameters="\n".join(parameters), entries="\n".join(entries))
+
+
 # ------------------------------------------------------------------ QGIS-touching part
 
 # Resolution GeoServer assumes for a WMS request (the OGC 0.28 mm pixel)
 _WMS_DPI = 25.4 / 0.28
 
+
+def heatmap_sld(layer, name, rename_map=None):
+    """``(sld_text, note)`` for a layer drawn as a heatmap, else ``None``. Never raises."""
+    from qgis.core import Qgis
+
+    try:
+        renderer = layer.renderer()
+        if renderer is None or renderer.type() != "heatmapRenderer":
+            return None
+        unit, radius = renderer.radiusUnit(), renderer.radius()
+        per_unit = {
+            Qgis.RenderUnit.Pixels: 1.0,
+            Qgis.RenderUnit.Millimeters: _WMS_DPI / 25.4,
+            Qgis.RenderUnit.Points: _WMS_DPI / 72,
+            Qgis.RenderUnit.Inches: _WMS_DPI,
+        }.get(unit)
+        ramp = renderer.colorRamp()
+        if per_unit is None or ramp is None or radius <= 0:
+            return None  # a radius in map units changes with the zoom: left to the stand-in
+        stops = []
+        for i in range(9):
+            c = ramp.color(i / 8)
+            stops.append((i / 8, (c.red(), c.green(), c.blue(), c.alpha())))
+        weight = renderer.weightExpression() or None
+        if weight and layer.fields().indexOf(weight) < 0:
+            weight = None
+        if weight:
+            weight = (rename_map or {}).get(weight, weight)
+        return heatmap_sld_text(name, radius * per_unit, stops, weight), NOTE_HEATMAP_SERVER
+    except Exception:  # nosec B110 - the point stand-in is used instead
+        return None
 
 class LabelPlan:
     """What a layer's labels need that QGIS's SLD export cannot carry: the expression that
