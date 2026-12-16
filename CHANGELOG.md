@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
 ### Fixed
 - **Line hatching** is published as hatching: diagonal and vertical line fills came out as solid blocks or broken dashes, and a hatch line given in pixels was exported much thicker than in QGIS.
 - **SVG and font markers** are published as they look in QGIS (drawn to an image and embedded in the style) instead of as plain shapes of the same colour.
