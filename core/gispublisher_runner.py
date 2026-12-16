@@ -432,8 +432,9 @@ class GISPublisherRunner(QObject):
         with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as image_dir:
             style_layer, notes = style_prep.prepare_vector_layer(export_source, label_plan, image_dir)
             ok, message = _export_sld(style_layer, dest_sld)
-            if ok:
-                shapefile_io.inline_graphics(dest_sld, image_dir)
+            if ok and not shapefile_io.inline_graphics(dest_sld, image_dir):
+                style_layer, notes = style_prep.prepare_vector_layer(export_source, label_plan)
+                ok, message = _export_sld(style_layer, dest_sld)
         return notes, ok, message
 
     def _stage_live_layer(self, layer, descriptor, plan, dest_dir, tree_info):

@@ -20,7 +20,7 @@ _WRAPPER_RENDERERS = frozenset({"pointCluster", "pointDisplacement", "invertedPo
 # Symbol layers SLD carries (QGIS's exporter writes a real symbolizer for these)
 _EXPORTABLE_SYMBOL_LAYERS = frozenset({
     "SimpleMarker", "SimpleLine", "MarkerLine",
-    "SimpleFill", "LinePatternFill", "PointPatternFill", "CentroidFill", "RasterMarker",
+    "SimpleFill", "LinePatternFill", "PointPatternFill", "CentroidFill",
 })
 
 NOTE_WRAPPER = "{kind} symbology is drawn as its plain symbols"
@@ -461,22 +461,32 @@ def _render_marker(sl, image_dir):
     from qgis.PyQt.QtCore import QPointF
     from qgis.PyQt.QtGui import QColor, QImage, QPainter
 
+    offset = sl.offset()
+    map_units = (Qgis.RenderUnit.MapUnits, Qgis.RenderUnit.MetersInMapUnits)
+    if (offset.x() or offset.y()) and sl.offsetUnit() in map_units:
+        return None
     plain = sl.clone()
-    plain.setAngle(0)
-    plain.setOffset(QPointF(0, 0))
     context = QgsRenderContext()
     context.setScaleFactor(_WMS_DPI / 25.4)
     size_px = context.convertToPainterUnits(plain.size(), plain.sizeUnit())
     if not 0 < size_px <= 512:
         return None
-    side = int(math.ceil(size_px * 1.5)) + 4
+    symbol = QgsMarkerSymbol([plain])
+    # QGIS's SLD export of a raster marker has no Rotation or Displacement, so the angle, the
+    # offset and the anchor are drawn into the image, which stays centred on the point
+    symbol.startRender(context)
+    bounds = symbol.bounds(QPointF(0, 0), context)
+    symbol.stopRender(context)
+    reach = max(-bounds.left(), bounds.right(), -bounds.top(), bounds.bottom())
+    side = int(math.ceil(max(size_px * 1.5, reach * 2))) + 4
+    if side > 2048:
+        return None
     image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(QColor(0, 0, 0, 0))
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     context.setPainter(painter)
     context.setFlag(Qgis.RenderContextFlag.Antialiasing, True)
-    symbol = QgsMarkerSymbol([plain])
     symbol.startRender(context)
     symbol.renderPoint(QPointF(side / 2, side / 2), None, context)
     symbol.stopRender(context)
@@ -487,9 +497,6 @@ def _render_marker(sl, image_dir):
     marker = QgsRasterMarkerSymbolLayer(path)
     marker.setSizeUnit(Qgis.RenderUnit.Pixels)
     marker.setSize(side)
-    marker.setAngle(sl.angle())
-    marker.setOffset(sl.offset())
-    marker.setOffsetUnit(sl.offsetUnit())
     return marker
 
 
@@ -572,7 +579,9 @@ def _stand_in(symbol, sl, kind, notes, seen):
         return fill
     if geom == Qgis.SymbolType.Line:
         return QgsSimpleLineSymbolLayer(color, 0.6)
-    return QgsSimpleMarkerSymbolLayer(QgsSimpleMarkerSymbolLayer.Circle, 3, 0, color)
+    return QgsSimpleMarkerSymbolLayer(
+        QgsSimpleMarkerSymbolLayer.Circle, 3, 0, Qgis.ScaleMethod.ScaleDiameter, color,
+    )
 
 
 def _prepare_labeling(layer, notes, label_plan=None):
