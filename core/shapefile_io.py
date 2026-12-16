@@ -5,6 +5,8 @@ so these â€” the riskiest code in the plugin, since they patch bytes in place â€
 covered directly by tests/test_shapefile_io.py without a QGIS runtime.
 """
 
+import base64
+import html
 import os
 import re
 import struct
@@ -298,6 +300,104 @@ def clamp_graphic_margins(sld_path):
     if changed:
         with open(sld_path, "w", encoding="utf-8") as f:
             f.write(new_text)
+
+
+_GRAPHIC_FILL_RE = re.compile(r"<(?:\w+:)?GraphicFill>.*?</(?:\w+:)?GraphicFill>", re.S)
+_ROTATED_LINE_RE = re.compile(
+    r"(<(?:\w+:)?WellKnownName>)(?:shape://)?horline(</(?:\w+:)?WellKnownName>.*?"
+    r"<(?:\w+:)?Size>)\s*([0-9.]+)\s*(</(?:\w+:)?Size>)\s*"
+    r"<((?:\w+:)?)Rotation>\s*(?:<(?:\w+:)?Literal>)?\s*([-0-9.]+)\s*(?:</(?:\w+:)?Literal>)?\s*</\5Rotation>",
+    re.S,
+)
+# QGIS angle (degrees, counter-clockwise, modulo 180) -> GeoServer mark that tiles seamlessly,
+# and the tile size for a unit spacing between lines
+_TILING_HATCHES = {45: ("shape://slash", 2 ** 0.5), 90: ("shape://vertline", 1.0), 135: ("shape://backslash", 2 ** 0.5)}
+
+
+def rewrite_hatches_text(text):
+    """Turn a line pattern fill into a mark that tiles. Returns (changed, new_text).
+
+    QGIS writes every hatch as a horizontal line in a square tile plus a ``Rotation``.
+    GeoServer rotates the tile's content and then repeats the tile, so the lines break at
+    every tile edge and the fill looks like a dense weave. For the angles GeoServer has a
+    tiling shape for, use it, sized so the distance *between lines* stays the same.
+    """
+    changed = False
+
+    def fix_line(match):
+        nonlocal changed
+        angle = float(match.group(6)) % 180
+        hatch = _TILING_HATCHES.get(round(angle)) if abs(angle - round(angle)) < 0.01 else None
+        if hatch is None:
+            return match.group(0)
+        changed = True
+        name, factor = hatch
+        size = round(float(match.group(3)) * factor)
+        return match.group(1) + name + match.group(2) + str(size) + match.group(4)
+
+    new_text = _GRAPHIC_FILL_RE.sub(lambda fill: _ROTATED_LINE_RE.sub(fix_line, fill.group(0)), text)
+    return changed, new_text
+
+
+def rewrite_hatches(sld_path):
+    """Apply ``rewrite_hatches_text`` to a staged SLD file in place."""
+    if not os.path.isfile(sld_path):
+        return
+    try:
+        with open(sld_path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return
+    changed, new_text = rewrite_hatches_text(text)
+    if changed:
+        with open(sld_path, "w", encoding="utf-8") as f:
+            f.write(new_text)
+
+
+_EXTERNAL_IMAGE_RE = re.compile(
+    r'<((?:\w+:)?)OnlineResource\b[^>]*?xlink:href="(?:file://)?([^"?]+\.png)"[^>]*?/>'
+)
+
+
+def inline_graphics_text(text, folder):
+    """Put the PNG files of ``folder`` that the SLD points at into the SLD itself, as SE 1.1
+    ``InlineContent``. Returns (changed, new_text).
+
+    GeoServer runs on another machine (or at least in another container), so a path is no
+    use to it. Only files inside ``folder`` are read: an SLD never gets to publish some
+    other file of the user's.
+    """
+    root = os.path.realpath(folder)
+    changed = False
+
+    def inline(match):
+        nonlocal changed
+        path = os.path.realpath(html.unescape(match.group(2)))
+        if os.path.dirname(path) != root or not os.path.isfile(path):
+            return match.group(0)
+        with open(path, "rb") as f:
+            data = base64.b64encode(f.read()).decode("ascii")
+        changed = True
+        prefix = match.group(1)
+        return f'<{prefix}InlineContent encoding="base64">{data}</{prefix}InlineContent>'
+
+    new_text = _EXTERNAL_IMAGE_RE.sub(inline, text)
+    return changed, new_text
+
+
+def inline_graphics(sld_path, folder):
+    """Apply ``inline_graphics_text`` to a staged SLD file in place. False when the SLD could
+    not be checked or still points at a file of ``folder``, which the caller is about to delete."""
+    try:
+        with open(sld_path, "r", encoding="utf-8") as f:
+            text = f.read()
+        changed, new_text = inline_graphics_text(text, folder)
+        if changed:
+            with open(sld_path, "w", encoding="utf-8") as f:
+                f.write(new_text)
+        return not any(name in new_text for name in os.listdir(folder))
+    except OSError:
+        return False
 
 
 # QGIS writes an expression function under its own name inside a filter; GeoServer knows

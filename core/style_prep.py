@@ -29,6 +29,8 @@ NOTE_UNKNOWN_RENDERER = "the {kind} renderer is drawn with a single default symb
 NOTE_GRADIENT = "a gradient fill is drawn as a solid fill of its middle colour"
 NOTE_SVG = "SVG symbols are drawn as plain shapes of the same colour (GeoServer cannot read the QGIS SVG library)"
 NOTE_FONT = "font markers are drawn as plain marks (GeoServer does not have the QGIS fonts)"
+NOTE_SVG_IMAGE = "SVG symbols are published as images, at the size they have in QGIS"
+NOTE_FONT_IMAGE = "font markers are published as images, at the size they have in QGIS"
 NOTE_SYMBOL_LAYER = "a {kind} symbol layer is drawn as a plain symbol of the same colour"
 NOTE_DATA_DEFINED = "data-defined symbol properties ({props}) are not published; the base symbol is used"
 NOTE_LABEL_EXPRESSION = "the label expression could not be evaluated; the layer is published without labels"
@@ -128,6 +130,10 @@ def mix_hex(color_a, color_b, weight=0.5):
 
 # ------------------------------------------------------------------ QGIS-touching part
 
+# Resolution GeoServer assumes for a WMS request (the OGC 0.28 mm pixel)
+_WMS_DPI = 25.4 / 0.28
+
+
 class LabelPlan:
     """What a layer's labels need that QGIS's SLD export cannot carry: the expression that
     gives each feature's label text (published as the ``gp_label`` column), the settings
@@ -218,18 +224,22 @@ def _string_type():
         return QVariant.String
 
 
-def prepare_vector_layer(layer, label_plan=None):
+def prepare_vector_layer(layer, label_plan=None, image_dir=None):
     """``(layer_to_export, notes)``: a copy of ``layer`` whose renderer/labelling SLD can
     carry, and what was approximated (each note is one sentence). Never raises: on any
     failure the original layer is returned so the old behaviour (whatever QGIS exports)
     stays the floor.
+
+    ``image_dir`` is where symbols SLD can only carry as a picture (SVG and font markers) are
+    drawn to; the caller then puts them into the SLD (`shapefile_io.inline_graphics`).
+    Without it they become plain shapes.
 
     ``label_plan`` (see `plan_labels`) says the labels are drawn from the ``gp_label``
     field of ``layer`` (which `with_label_field` added)."""
     notes = []
     try:
         clone = layer.clone()
-        renderer = _prepare_renderer(clone, notes)
+        renderer = _prepare_renderer(clone, notes, image_dir)
         if renderer is not None:
             clone.setRenderer(renderer)
         _prepare_labeling(clone, notes, label_plan)
@@ -238,7 +248,7 @@ def prepare_vector_layer(layer, label_plan=None):
         return layer, [f"style preparation failed ({e}); QGIS's own export is used"]
 
 
-def _prepare_renderer(layer, notes):
+def _prepare_renderer(layer, notes, image_dir=None):
     from qgis.core import QgsSingleSymbolRenderer, QgsSymbol
 
     renderer = layer.renderer()
@@ -267,7 +277,7 @@ def _prepare_renderer(layer, notes):
     elif kind == "RuleRenderer":
         _fix_else_rules(renderer.rootRule())
 
-    _fix_symbols(renderer, notes)
+    _fix_symbols(renderer, notes, image_dir)
     return renderer
 
 
@@ -306,15 +316,15 @@ def _fix_else_rules(rule):
         _fix_else_rules(child)
 
 
-def _fix_symbols(renderer, notes):
+def _fix_symbols(renderer, notes, image_dir=None):
     from qgis.core import QgsRenderContext
 
     seen = set()
     for symbol in renderer.symbols(QgsRenderContext()):
-        _fix_symbol(symbol, notes, seen)
+        _fix_symbol(symbol, notes, seen, image_dir)
 
 
-def _fix_symbol(symbol, notes, seen):
+def _fix_symbol(symbol, notes, seen, image_dir=None):
     for i in range(symbol.symbolLayerCount()):
         sl = symbol.symbolLayer(i)
         kind = sl.layerType()
@@ -322,13 +332,84 @@ def _fix_symbol(symbol, notes, seen):
         if props:
             _once(notes, seen, NOTE_DATA_DEFINED.format(props=", ".join(props)))
         if kind not in _EXPORTABLE_SYMBOL_LAYERS:
-            replacement = _stand_in(symbol, sl, kind, notes, seen)
+            replacement = _as_image(sl, kind, notes, seen, image_dir) or _stand_in(symbol, sl, kind, notes, seen)
             if replacement is not None:
                 symbol.changeSymbolLayer(i, replacement)
             continue
         sub = sl.subSymbol() if hasattr(sl, "subSymbol") else None
+        if kind == "LinePatternFill" and sub is not None and sub.symbolLayerCount():
+            _sync_hatch_width_unit(sl, sub.symbolLayer(0))
         if sub is not None:
-            _fix_symbol(sub, notes, seen)
+            _fix_symbol(sub, notes, seen, image_dir)
+
+
+def _as_image(sl, kind, notes, seen, image_dir):
+    """A raster marker showing ``sl`` as QGIS draws it, or ``None`` when it cannot be drawn."""
+    note = {"SvgMarker": NOTE_SVG_IMAGE, "FontMarker": NOTE_FONT_IMAGE}.get(kind)
+    if not note or not image_dir:
+        return None
+    try:
+        marker = _render_marker(sl, image_dir)
+    except Exception:  # nosec B110 - the plain stand-in is used instead
+        return None
+    if marker is not None:
+        _once(notes, seen, note)
+    return marker
+
+
+def _render_marker(sl, image_dir):
+    import math
+    import os
+    import uuid
+
+    from qgis.core import Qgis, QgsMarkerSymbol, QgsRasterMarkerSymbolLayer, QgsRenderContext
+    from qgis.PyQt.QtCore import QPointF
+    from qgis.PyQt.QtGui import QColor, QImage, QPainter
+
+    offset = sl.offset()
+    map_units = (Qgis.RenderUnit.MapUnits, Qgis.RenderUnit.MetersInMapUnits)
+    if (offset.x() or offset.y()) and sl.offsetUnit() in map_units:
+        return None
+    plain = sl.clone()
+    context = QgsRenderContext()
+    context.setScaleFactor(_WMS_DPI / 25.4)
+    size_px = context.convertToPainterUnits(plain.size(), plain.sizeUnit())
+    if not 0 < size_px <= 512:
+        return None
+    symbol = QgsMarkerSymbol([plain])
+    # QGIS's SLD export of a raster marker has no Rotation or Displacement, so the angle, the
+    # offset and the anchor are drawn into the image, which stays centred on the point
+    symbol.startRender(context)
+    bounds = symbol.bounds(QPointF(0, 0), context)
+    symbol.stopRender(context)
+    reach = max(-bounds.left(), bounds.right(), -bounds.top(), bounds.bottom())
+    side = int(math.ceil(max(size_px * 1.5, reach * 2))) + 4
+    if side > 2048:
+        return None
+    image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    context.setPainter(painter)
+    context.setFlag(Qgis.RenderContextFlag.Antialiasing, True)
+    symbol.startRender(context)
+    symbol.renderPoint(QPointF(side / 2, side / 2), None, context)
+    symbol.stopRender(context)
+    painter.end()
+    path = os.path.join(image_dir, f"marker_{uuid.uuid4().hex}.png")
+    if not image.save(path, "PNG"):
+        return None
+    marker = QgsRasterMarkerSymbolLayer(path)
+    marker.setSizeUnit(Qgis.RenderUnit.Pixels)
+    marker.setSize(side)
+    return marker
+
+
+def _sync_hatch_width_unit(pattern, line):
+    """QGIS's SLD export converts a hatch's stroke width with the pattern layer's own width
+    unit, not the unit of the line it draws: a 2 px line comes out 7 px wide."""
+    if hasattr(line, "widthUnit"):
+        pattern.setLineWidthUnit(line.widthUnit())
 
 
 def _once(notes, seen, text):
@@ -370,7 +451,7 @@ def _stand_in(symbol, sl, kind, notes, seen):
         c1, c2 = sl.color(), sl.color2()
         mid = mix_hex((c1.red(), c1.green(), c1.blue(), c1.alpha()), (c2.red(), c2.green(), c2.blue(), c2.alpha()))
         fill = QgsSimpleFillSymbolLayer(QColor(*mid))
-        fill.setStrokeStyle(Qt.NoPen)
+        fill.setStrokeStyle(Qt.PenStyle.NoPen)
         return fill
     if kind == "SvgMarker":
         _once(notes, seen, NOTE_SVG)
@@ -403,7 +484,9 @@ def _stand_in(symbol, sl, kind, notes, seen):
         return fill
     if geom == Qgis.SymbolType.Line:
         return QgsSimpleLineSymbolLayer(color, 0.6)
-    return QgsSimpleMarkerSymbolLayer(QgsSimpleMarkerSymbolLayer.Circle, 3, 0, color)
+    return QgsSimpleMarkerSymbolLayer(
+        QgsSimpleMarkerSymbolLayer.Circle, 3, 0, Qgis.ScaleMethod.ScaleDiameter, color,
+    )
 
 
 def _prepare_labeling(layer, notes, label_plan=None):
