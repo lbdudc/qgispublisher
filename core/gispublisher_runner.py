@@ -325,6 +325,7 @@ class GISPublisherRunner(QObject):
             entry = project_manifest.build_layer_entry(
                 manifest_descriptor, plan.staged_basename, tree_info.get(layer.id())
             )
+            self._log_dropped_settings(layer.name(), descriptor)
             if layer.id() in self.editable_layer_ids:
                 entry["editable"] = True
             self.manifest_layer_entries.append(entry)
@@ -369,6 +370,7 @@ class GISPublisherRunner(QObject):
             ok, message = layer_export.export_raster(layer, staged_basename, dest_dir, reproject=reproject)
             self.export_results.append((layer.name(), ok, message))
             if ok:
+                self._log_dropped_settings(layer.name(), descriptor)
                 self.manifest_layer_entries.append(project_manifest.build_layer_entry(
                     descriptor, staged_basename, tree_info.get(layer.id())
                 ))
@@ -395,6 +397,7 @@ class GISPublisherRunner(QObject):
                 ok, message = False, str(e)
             self.export_results.append((layer.name(), ok, message))
             if ok:
+                self._log_dropped_settings(layer.name(), descriptor)
                 self.manifest_layer_entries.append(project_manifest.build_layer_entry(
                     descriptor, staged_basename, tree_info.get(layer.id())
                 ))
@@ -437,6 +440,11 @@ class GISPublisherRunner(QObject):
                 ok, message = _export_sld(style_layer, dest_sld)
         return notes, ok, message
 
+    def _log_dropped_settings(self, layer_name, descriptor):
+        """Log the layer's display settings (time, scale range) the app cannot carry."""
+        for note in project_manifest.dropped_settings_notes(descriptor):
+            self.log_lines.append(f"[STYLE] {layer_name}: {note}")
+
     def _stage_live_layer(self, layer, descriptor, plan, dest_dir, tree_info):
         """Stage `layer` as a live source (sidecar + style, no data). False when it cannot be one:
         the caller then exports it as a copy like any other layer, after a warning."""
@@ -469,6 +477,7 @@ class GISPublisherRunner(QObject):
             shapefile_io.clamp_graphic_margins(dest_sld)
             shapefile_io.rename_sld_functions(dest_sld)
         entry = project_manifest.build_layer_entry(descriptor, plan.staged_basename, tree_info.get(layer.id()))
+        self._log_dropped_settings(layer.name(), descriptor)
         entry["fields"] = [f for f in entry.get("fields", []) if not f.get("hidden")]
         self.manifest_layer_entries.append(entry)
         self.log_lines.append(

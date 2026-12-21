@@ -17,6 +17,7 @@ which wraps all of this in a single try/except for that reason).
 """
 
 import json
+import math
 import os
 
 MANIFEST_SCHEMA_VERSION = 1
@@ -110,6 +111,47 @@ def build_layer_entry(descriptor, staged_basename, tree_entry=None):
     if popup_template:
         entry["popup"] = {"template": popup_template}
     return entry
+
+
+# Scale denominator of the Web-Mercator tile pyramid at zoom 0 and the deepest zoom, as
+# gispublisher's manifest-util.js (zoomLimitsFromScales) turns a scale range into zooms
+WEB_MERCATOR_ZOOM0_SCALE = 559082264.028
+MAX_ZOOM = 24
+
+
+def zoom_limits_from_scales(min_scale, max_scale):
+    """``{"minZoom"?, "maxZoom"?}`` for a QGIS scale range, the way gispublisher converts it
+    (``zoomLimitsFromScales``); ``{}`` when the range holds no whole zoom level, which the
+    app then ignores."""
+    limits = {}
+    if min_scale and min_scale > 0:
+        limits["minZoom"] = max(0, math.ceil(math.log2(WEB_MERCATOR_ZOOM0_SCALE / min_scale)))
+    if max_scale and max_scale > 0:
+        limits["maxZoom"] = min(MAX_ZOOM, math.floor(math.log2(WEB_MERCATOR_ZOOM0_SCALE / max_scale)))
+    if len(limits) == 2 and limits["minZoom"] > limits["maxZoom"]:
+        return {}
+    return limits
+
+
+def scale_range_problem(scale_visibility, min_scale, max_scale):
+    """Why a layer's scale-based visibility is not published (one sentence), or ``""``."""
+    if not scale_visibility or not (min_scale and min_scale > 0 and max_scale and max_scale > 0):
+        return ""
+    if zoom_limits_from_scales(min_scale, max_scale):
+        return ""
+    return (
+        f"the visibility scale range (1:{min_scale:,.0f} to 1:{max_scale:,.0f}) does not contain a whole "
+        "web zoom level, so the layer is shown at every zoom"
+    )
+
+
+def dropped_settings_notes(descriptor):
+    """Notes on the display settings of a layer that its manifest entry cannot carry."""
+    notes = [
+        getattr(descriptor, "temporal_problem", ""),
+        scale_range_problem(descriptor.scale_visibility, descriptor.min_scale, descriptor.max_scale),
+    ]
+    return [note for note in notes if note]
 
 
 def build_bookmark_entries(named_extents):

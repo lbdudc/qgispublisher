@@ -96,5 +96,38 @@ class TemporalTests(unittest.TestCase):
         self.assertIsNone(f(True, None, "founded", "", self.FIELDS))
 
 
+
+class TemporalProblemTests(unittest.TestCase):
+    FIELDS = ["name", "founded", "closed"]
+
+    def test_time_from_expressions_is_reported(self):
+        problem = popup.temporal_problem(
+            True, "ModeFeatureDateTimeStartAndEndFromExpressions", "", "", self.FIELDS
+        )
+        self.assertIn("expressions", problem)
+        self.assertIn("without its temporal settings", problem)
+
+    def test_qgis_4_mode_names_are_understood(self):
+        self.assertIn(
+            "expressions",
+            popup.temporal_problem(True, "FeatureDateTimeStartAndEndFromExpressions", "", "", self.FIELDS),
+        )
+
+    def test_duration_and_fixed_range_are_reported(self):
+        f = popup.temporal_problem
+        self.assertIn("duration", f(True, "ModeFeatureDateTimeStartAndDurationFromFields", "founded", "", self.FIELDS))
+        self.assertIn("fixed time range", f(True, "ModeFixedTemporalRange", "", "", self.FIELDS))
+
+    def test_a_missing_time_field_is_reported(self):
+        self.assertIn(
+            "missing", popup.temporal_problem(True, "ModeFeatureDateTimeInstantFromField", "gone", "", self.FIELDS)
+        )
+
+    def test_nothing_to_report(self):
+        f = popup.temporal_problem
+        self.assertEqual(f(False, "ModeFeatureDateTimeStartAndEndFromExpressions", "", "", self.FIELDS), "")
+        self.assertEqual(f(True, "ModeFeatureDateTimeInstantFromField", "founded", "", self.FIELDS), "")
+        self.assertEqual(f(True, "ModeRedrawLayerOnly", "", "", self.FIELDS), "")
+
 if __name__ == "__main__":
     unittest.main()

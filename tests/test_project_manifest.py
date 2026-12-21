@@ -284,5 +284,46 @@ class GroupPathTests(unittest.TestCase):
         self.assertNotEqual(naming.assign_group_dirnames(["Branding"])["Branding"].lower(), "branding")
 
 
+
+class ZoomLimitsTests(unittest.TestCase):
+    def test_a_wide_range_becomes_whole_zoom_levels(self):
+        # 1:500,000 is between zoom 10 and 11, 1:10,000 between 15 and 16
+        self.assertEqual(project_manifest.zoom_limits_from_scales(500000, 10000), {"minZoom": 11, "maxZoom": 15})
+
+    def test_one_sided_ranges(self):
+        self.assertEqual(project_manifest.zoom_limits_from_scales(500000, 0), {"minZoom": 11})
+        self.assertEqual(project_manifest.zoom_limits_from_scales(0, 10000), {"maxZoom": 15})
+        self.assertEqual(project_manifest.zoom_limits_from_scales(0, 0), {})
+
+    def test_a_range_inside_one_zoom_level_is_empty(self):
+        self.assertEqual(project_manifest.zoom_limits_from_scales(8000, 7000), {})
+
+
+class DroppedSettingsTests(unittest.TestCase):
+    def test_a_range_too_narrow_for_a_zoom_level_is_reported(self):
+        problem = project_manifest.scale_range_problem(True, 8000, 7000)
+        self.assertIn("1:8,000 to 1:7,000", problem)
+        self.assertIn("shown at every zoom", problem)
+
+    def test_ranges_that_reach_the_app_are_not_reported(self):
+        f = project_manifest.scale_range_problem
+        self.assertEqual(f(True, 500000, 10000), "")
+        self.assertEqual(f(True, 9000, 0), "")
+        self.assertEqual(f(False, 8000, 7000), "")
+
+    def test_notes_of_a_vector_layer(self):
+        descriptor = layer_export.LayerDescriptor(
+            layer_id="id1", name="Roads", source="", crs_authid="EPSG:4326", feature_count=1,
+            field_names=(), scale_visibility=True, min_scale=8000, max_scale=7000,
+            temporal_problem="the time comes from expressions",
+        )
+        notes = project_manifest.dropped_settings_notes(descriptor)
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(notes[0], "the time comes from expressions")
+
+    def test_a_raster_without_problems_has_no_notes(self):
+        descriptor = _raster_descriptor(scale_visibility=True, min_scale=500000, max_scale=10000)
+        self.assertEqual(project_manifest.dropped_settings_notes(descriptor), [])
+
 if __name__ == "__main__":
     unittest.main()
