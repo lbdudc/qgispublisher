@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- The run log says more of what the published map shows differently from QGIS (`[STYLE] <layer>: ...`), where it used to say nothing: point pattern fills, marker lines and hatching (GeoServer spaces and places them differently), triangle, star and other marker shapes GeoServer draws as another mark or at another size, time taken from expressions (or a duration, or a fixed range), which the time slider cannot use, and a visibility scale range narrower than one web zoom level, which the app ignores.
+- The run log lists, per layer, how its style was adjusted for GeoServer (`[INFO] <layer>: style adjusted for GeoServer: ...`): field names matched, marker shapes replaced, hatching redrawn, pattern margins capped, filter functions renamed.
+
 ## [0.6.0] - 2026-12-16
 
 ### Fixed
