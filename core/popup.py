@@ -118,6 +118,32 @@ def temporal_from_properties(active, mode_name, start_field, end_field, field_na
     return None
 
 
+# QGIS temporal modes the time slider cannot carry -> what the layer's time comes from
+_DROPPED_TEMPORAL_MODES = (
+    ("FromExpressions", "expressions"),
+    ("StartAndDurationFromFields", "a start field and a duration"),
+    ("FixedTemporalRange", "a fixed time range"),
+)
+
+
+def temporal_problem(active, mode_name, start_field, end_field, field_names):
+    """Why the layer's QGIS temporal settings are not published (one sentence), or ``""``
+    when they are, or there is nothing to publish. Same arguments as
+    `temporal_from_properties`."""
+    if not active or temporal_from_properties(active, mode_name, start_field, end_field, field_names):
+        return ""
+    mode = str(mode_name or "")
+    for key, source in _DROPPED_TEMPORAL_MODES:
+        if key in mode:
+            return (
+                f"the time comes from {source}, which the app's time slider cannot filter by; "
+                "the layer is published without its temporal settings"
+            )
+    if "FromField" in mode:
+        return "the layer's time field is missing; the layer is published without its temporal settings"
+    return ""
+
+
 def merge_field_info(*parts):
     """Combines per-field dicts (each ``{field: {...}}``): later parts add to, and win
     over, earlier ones. Fields left with nothing are dropped."""

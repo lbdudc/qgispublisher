@@ -109,6 +109,8 @@ class LayerDescriptor:
     popup_problem: str = ""
     # {"startField", "endField"?}: the fields QGIS reads the layer's time from (or {})
     temporal: dict = field(default_factory=dict)
+    # Why the layer's QGIS temporal settings are not published ("" when they are, or none)
+    temporal_problem: str = ""
 
 
 @dataclass
@@ -505,6 +507,7 @@ def describe_layer(layer):
         popup_template=popup_template or "",
         popup_problem=popup_problem or "",
         temporal=_temporal(layer),
+        temporal_problem=_temporal_problem(layer),
     )
 
 
@@ -562,20 +565,33 @@ def _field_info(layer):
     return popup.merge_field_info(aliases, _hidden_columns(layer), _widget_info(layer))
 
 
+def _temporal_arguments(layer):
+    """The layer's temporal settings as the arguments of popup.temporal_from_properties."""
+    props = layer.temporalProperties()
+    mode = props.mode()
+    return (
+        props.isActive(),
+        getattr(mode, "name", None) or str(mode),
+        props.startField(),
+        props.endField(),
+        [f.name() for f in layer.fields()],
+    )
+
+
 def _temporal(layer):
     """The layer's time fields (see popup.temporal_from_properties), best-effort."""
     try:
-        props = layer.temporalProperties()
-        mode = props.mode()
-        return popup.temporal_from_properties(
-            props.isActive(),
-            getattr(mode, "name", None) or str(mode),
-            props.startField(),
-            props.endField(),
-            [f.name() for f in layer.fields()],
-        ) or {}
+        return popup.temporal_from_properties(*_temporal_arguments(layer)) or {}
     except Exception:  # nosec B110 - time is a nicety, never a reason to fail
         return {}
+
+
+def _temporal_problem(layer):
+    """Why the layer's time is not published (see popup.temporal_problem), best-effort."""
+    try:
+        return popup.temporal_problem(*_temporal_arguments(layer))
+    except Exception:  # nosec B110 - time is a nicety, never a reason to fail
+        return ""
 
 
 def _map_tip(layer):

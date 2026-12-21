@@ -75,6 +75,8 @@ The generated map is drawn by GeoServer from each layer's QGIS style, so what yo
 
 GeoServer draws the map in tiles, so a label of a large polygon can appear once per tile.
 
+The run log also notes the symbols GeoServer draws differently from QGIS (point pattern fills, marker lines, hatching, triangles, stars and other marker shapes), and time settings or scale ranges the app cannot use (`[STYLE] <layer>: ...`), and lists how each layer's style was adjusted for GeoServer (`[INFO] <layer>: style adjusted for GeoServer: ...`).
+
 ## Live PostGIS and WFS layers
 
 Tick **Live** on a PostGIS or WFS layer (the column is in the layer list) to publish it *without copying its data*: the app's map server (GeoServer) connects to the source and draws it with the layer's QGIS style, so the map follows the source, with nothing to republish when the data changes.

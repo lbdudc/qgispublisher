@@ -12,6 +12,8 @@ Only the small pure helpers at the top run without QGIS (``tests/test_style_prep
 rest is exercised against real QGIS layers.
 """
 
+from . import shapefile_io
+
 # Renderers SLD carries as they are
 _EXPORTABLE_RENDERERS = frozenset({"singleSymbol", "categorizedSymbol", "graduatedSymbol", "RuleRenderer"})
 # Wrappers that only decorate an embedded renderer: the embedded one is what gets drawn
@@ -36,6 +38,20 @@ NOTE_FONT = "font markers are drawn as plain marks (GeoServer does not have the 
 NOTE_SVG_IMAGE = "SVG symbols are published as images, at the size they have in QGIS"
 NOTE_FONT_IMAGE = "font markers are published as images, at the size they have in QGIS"
 NOTE_SYMBOL_LAYER = "a {kind} symbol layer is drawn as a plain symbol of the same colour"
+NOTE_POINT_PATTERN = (
+    "point pattern fills are drawn by GeoServer as a tiled graphic fill: mark spacing and offsets "
+    "differ from QGIS and the pattern often looks poor"
+)
+NOTE_MARKER_LINE = (
+    "marker lines are drawn by GeoServer as a repeated graphic along the line: marker spacing, "
+    "placement and rotation differ from QGIS and the line often looks poor"
+)
+NOTE_LINE_PATTERN = (
+    "hatching (line pattern fills) is drawn with GeoServer's tiling hatch marks: line spacing and "
+    "offset differ from QGIS, and angles other than 0, 45, 90 and 135 degrees break at tile edges"
+)
+NOTE_MARK_SIZE = "{shape} markers are drawn with GeoServer's {shape} mark, whose shape and size differ from QGIS"
+NOTE_MARK_SHAPE = "{shape} markers are drawn as GeoServer's {mark} mark"
 NOTE_DATA_DEFINED = "data-defined symbol properties ({props}) are not published; the base symbol is used"
 NOTE_LABEL_EXPRESSION = "the label expression could not be evaluated; the layer is published without labels"
 NOTE_LABEL_KIND = "{kind} labelling is not supported; the layer is published without labels"
@@ -47,6 +63,17 @@ NOTE_LABEL_RULES = (
     "rule-based labels: the text of the first matching rule is published, all drawn with the style "
     "of the first rule (per-rule fonts, colours and scale ranges are not kept)"
 )
+
+# Symbol layers SLD carries but GeoServer draws noticeably differently
+_SYMBOL_LAYER_NOTES = {
+    "PointPatternFill": NOTE_POINT_PATTERN,
+    "MarkerLine": NOTE_MARKER_LINE,
+    "LinePatternFill": NOTE_LINE_PATTERN,
+}
+# QGIS marker shapes GeoServer has a mark of the same name for, drawn to another convention
+_SIMILAR_MARKS = frozenset({"triangle", "star"})
+# QGIS-only names whose GeoServer replacement looks the same (see shapefile_io.QGIS_ONLY_MARK_NAMES)
+_SAME_LOOKING_MARKS = frozenset({"cross2", "cross_fill"})
 
 # The hidden text column that carries computed label text to the generated app (a shapefile
 # field name: at most 10 characters, lowercase, like the names the app gives its columns)
@@ -98,6 +125,33 @@ def label_case_expression(rules):
         return fallback
     tail = f" ELSE ({fallback})" if fallback else ""
     return "CASE " + " ".join(branches) + tail + " END"
+
+
+def marker_shape_note(shape):
+    """The note for a simple marker of QGIS shape ``shape`` (its encoded name, as in
+    ``QgsSimpleMarkerSymbolLayerBase.encodeShape``), or ``None`` when GeoServer draws it
+    like QGIS. Hatch lines and crosses, which GeoServer draws the same, are not noted.
+
+    >>> marker_shape_note("circle") is None
+    True
+    >>> marker_shape_note("diamond")
+    "diamond markers are drawn as GeoServer's square mark"
+    """
+    name = (shape or "").strip().lower()
+    if name in _SIMILAR_MARKS:
+        return NOTE_MARK_SIZE.format(shape=name)
+    mark = shapefile_io.QGIS_ONLY_MARK_NAMES.get(name)
+    if mark is None or mark.startswith("shape://") or name in _SAME_LOOKING_MARKS:
+        return None
+    return NOTE_MARK_SHAPE.format(shape=name.replace("_", " "), mark=mark)
+
+
+def symbol_layer_note(kind, shape=None):
+    """The note for a symbol layer SLD carries but GeoServer draws differently, or ``None``.
+    ``kind`` is the QGIS layer type; ``shape`` the encoded shape of a ``SimpleMarker``."""
+    if kind == "SimpleMarker":
+        return marker_shape_note(shape)
+    return _SYMBOL_LAYER_NOTES.get(kind)
 
 
 def combine_filters(parent, child):
@@ -431,11 +485,28 @@ def _fix_symbol(symbol, notes, seen, image_dir=None):
             if replacement is not None:
                 symbol.changeSymbolLayer(i, replacement)
             continue
+        _note_drawn_differently(sl, kind, notes, seen)
         sub = sl.subSymbol() if hasattr(sl, "subSymbol") else None
         if kind == "LinePatternFill" and sub is not None and sub.symbolLayerCount():
             _sync_hatch_width_unit(sl, sub.symbolLayer(0))
         if sub is not None:
             _fix_symbol(sub, notes, seen, image_dir)
+
+
+def _note_drawn_differently(sl, kind, notes, seen):
+    note = symbol_layer_note(kind, _marker_shape(sl) if kind == "SimpleMarker" else None)
+    if note:
+        _once(notes, seen, note)
+
+
+def _marker_shape(sl):
+    """The encoded shape name of a simple marker (``"triangle"``...), or ``None``."""
+    from qgis.core import QgsSimpleMarkerSymbolLayerBase
+
+    try:
+        return QgsSimpleMarkerSymbolLayerBase.encodeShape(sl.shape())
+    except Exception:  # nosec B110 - the note is a nicety
+        return None
 
 
 def _as_image(sl, kind, notes, seen, image_dir):
