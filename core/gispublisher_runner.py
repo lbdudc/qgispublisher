@@ -345,12 +345,7 @@ class GISPublisherRunner(QObject):
             for note in style_notes:
                 self.log_lines.append(f"[STYLE] {layer.name()}: {note}")
             if sld_ok:
-                if plan.sld_rename_map:
-                    shapefile_io.rewrite_sld_field_references(dest_sld, plan.sld_rename_map)
-                shapefile_io.rewrite_unsupported_marks(dest_sld)
-                shapefile_io.rewrite_hatches(dest_sld)
-                shapefile_io.clamp_graphic_margins(dest_sld)
-                shapefile_io.rename_sld_functions(dest_sld)
+                self._normalize_sld(layer.name(), dest_sld, plan.sld_rename_map)
 
         for layer in local_raster_layers:
             if self.cancelled:
@@ -440,6 +435,12 @@ class GISPublisherRunner(QObject):
                 ok, message = _export_sld(style_layer, dest_sld)
         return notes, ok, message
 
+    def _normalize_sld(self, layer_name, dest_sld, rename_map=None):
+        """Adapt a staged SLD for GeoServer and log the steps that changed it."""
+        steps = shapefile_io.normalize_sld(dest_sld, rename_map)
+        if steps:
+            self.log_lines.append(f"[INFO] {layer_name}: style adjusted for GeoServer: {'; '.join(steps)}")
+
     def _log_dropped_settings(self, layer_name, descriptor):
         """Log the layer's display settings (time, scale range) the app cannot carry."""
         for note in project_manifest.dropped_settings_notes(descriptor):
@@ -472,10 +473,7 @@ class GISPublisherRunner(QObject):
         for note in style_notes:
             self.log_lines.append(f"[STYLE] {layer.name()}: {note}")
         if sld_ok:
-            shapefile_io.rewrite_unsupported_marks(dest_sld)
-            shapefile_io.rewrite_hatches(dest_sld)
-            shapefile_io.clamp_graphic_margins(dest_sld)
-            shapefile_io.rename_sld_functions(dest_sld)
+            self._normalize_sld(layer.name(), dest_sld)
         entry = project_manifest.build_layer_entry(descriptor, plan.staged_basename, tree_info.get(layer.id()))
         self._log_dropped_settings(layer.name(), descriptor)
         entry["fields"] = [f for f in entry.get("fields", []) if not f.get("hidden")]

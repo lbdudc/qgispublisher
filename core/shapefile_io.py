@@ -134,19 +134,11 @@ def rewrite_sld_field_references(sld_path, rename_map):
     ``se:PropertyName``, ...) whose exact text is a key in `rename_map`. Using real
     XML parsing rather than a literal ``<tag>old</tag>`` string match means an
     attribute-form or whitespaced PropertyName is still caught.
+    Returns whether the SLD changed.
     """
-    if not rename_map or not os.path.isfile(sld_path):
-        return
-    try:
-        with open(sld_path, "r", encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return
-
-    changed, new_text = _rewrite_element_text(text, _PROPERTY_NAME_LOCALNAMES, rename_map)
-    if changed:
-        with open(sld_path, "w", encoding="utf-8") as f:
-            f.write(new_text)
+    if not rename_map:
+        return False
+    return _rewrite_file(sld_path, lambda text: _rewrite_element_text(text, _PROPERTY_NAME_LOCALNAMES, rename_map))
 
 
 def rewrite_unsupported_marks(sld_path):
@@ -155,22 +147,28 @@ def rewrite_unsupported_marks(sld_path):
 
     Unlike the field-reference rewrite this isn't conditional on any prior rename —
     QGIS emits these names regardless of what the source data looks like — so it
-    always runs over every exported SLD.
+    always runs over every exported SLD. Returns whether the SLD changed.
     """
+    return _rewrite_file(
+        sld_path, lambda text: _rewrite_element_text(text, _WELL_KNOWN_NAME_LOCALNAMES, QGIS_ONLY_MARK_NAMES)
+    )
+
+
+def _rewrite_file(sld_path, rewrite):
+    """Apply ``rewrite`` (text -> (changed, new_text)) to an SLD file in place. Returns
+    whether it changed; a missing or unreadable file is left alone."""
     if not os.path.isfile(sld_path):
-        return
+        return False
     try:
         with open(sld_path, "r", encoding="utf-8") as f:
             text = f.read()
     except OSError:
-        return
-
-    changed, new_text = _rewrite_element_text(
-        text, _WELL_KNOWN_NAME_LOCALNAMES, QGIS_ONLY_MARK_NAMES
-    )
+        return False
+    changed, new_text = rewrite(text)
     if changed:
         with open(sld_path, "w", encoding="utf-8") as f:
             f.write(new_text)
+    return changed
 
 
 def _rewrite_sld_text(text, rename_map):
@@ -288,18 +286,8 @@ def clamp_margins_text(text):
 
 
 def clamp_graphic_margins(sld_path):
-    """Apply ``clamp_margins_text`` to a staged SLD file in place."""
-    if not os.path.isfile(sld_path):
-        return
-    try:
-        with open(sld_path, "r", encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return
-    changed, new_text = clamp_margins_text(text)
-    if changed:
-        with open(sld_path, "w", encoding="utf-8") as f:
-            f.write(new_text)
+    """Apply ``clamp_margins_text`` to a staged SLD file in place. Returns whether it changed."""
+    return _rewrite_file(sld_path, clamp_margins_text)
 
 
 _GRAPHIC_FILL_RE = re.compile(r"<(?:\w+:)?GraphicFill>.*?</(?:\w+:)?GraphicFill>", re.S)
@@ -340,18 +328,8 @@ def rewrite_hatches_text(text):
 
 
 def rewrite_hatches(sld_path):
-    """Apply ``rewrite_hatches_text`` to a staged SLD file in place."""
-    if not os.path.isfile(sld_path):
-        return
-    try:
-        with open(sld_path, "r", encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return
-    changed, new_text = rewrite_hatches_text(text)
-    if changed:
-        with open(sld_path, "w", encoding="utf-8") as f:
-            f.write(new_text)
+    """Apply ``rewrite_hatches_text`` to a staged SLD file in place. Returns whether it changed."""
+    return _rewrite_file(sld_path, rewrite_hatches_text)
 
 
 _EXTERNAL_IMAGE_RE = re.compile(
@@ -432,15 +410,26 @@ def rename_functions_text(text):
 
 
 def rename_sld_functions(sld_path):
-    """Apply ``rename_functions_text`` to a staged SLD file in place."""
-    if not os.path.isfile(sld_path):
-        return
-    try:
-        with open(sld_path, "r", encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return
-    changed, new_text = rename_functions_text(text)
-    if changed:
-        with open(sld_path, "w", encoding="utf-8") as f:
-            f.write(new_text)
+    """Apply ``rename_functions_text`` to a staged SLD file in place. Returns whether it changed."""
+    return _rewrite_file(sld_path, rename_functions_text)
+
+
+# What each normalization step does to a layer's look, as the run log says it
+SLD_STEP_FIELDS = "field references matched to the app's column names"
+SLD_STEP_MARKS = "QGIS-only marker shapes replaced by the nearest GeoServer mark"
+SLD_STEP_HATCHES = "hatching redrawn as GeoServer's tiling hatch marks"
+SLD_STEP_MARGINS = "pattern-fill margins capped at the size of their marks (a denser pattern)"
+SLD_STEP_FUNCTIONS = "filter functions renamed to their GeoServer names"
+
+
+def normalize_sld(sld_path, rename_map=None):
+    """Prepare a staged SLD for GeoServer in place: every step above, in order. Returns the
+    steps that changed the SLD, for the run log."""
+    steps = (
+        (SLD_STEP_FIELDS, lambda: rewrite_sld_field_references(sld_path, rename_map)),
+        (SLD_STEP_MARKS, lambda: rewrite_unsupported_marks(sld_path)),
+        (SLD_STEP_HATCHES, lambda: rewrite_hatches(sld_path)),
+        (SLD_STEP_MARGINS, lambda: clamp_graphic_margins(sld_path)),
+        (SLD_STEP_FUNCTIONS, lambda: rename_sld_functions(sld_path)),
+    )
+    return [name for name, run in steps if run()]

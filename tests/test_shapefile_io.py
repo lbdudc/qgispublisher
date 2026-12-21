@@ -535,5 +535,47 @@ class RenameFunctionsTests(unittest.TestCase):
         self.assertEqual(text, sld)
 
 
+
+class NormalizeSldTests(unittest.TestCase):
+    def _sld(self, text):
+        fd, path = tempfile.mkstemp(suffix=".sld")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        self.addCleanup(lambda: os.remove(path))
+        return path
+
+    def test_lists_the_steps_that_changed_the_sld(self):
+        path = self._sld(
+            "<Rule><Filter><Function name=\"upper\"><PropertyName>Kind</PropertyName></Function></Filter>"
+            "<Mark><WellKnownName>diamond</WellKnownName></Mark></Rule>"
+        )
+        steps = shapefile_io.normalize_sld(path, {"Kind": "kind"})
+        self.assertEqual(
+            steps, [shapefile_io.SLD_STEP_FIELDS, shapefile_io.SLD_STEP_MARKS, shapefile_io.SLD_STEP_FUNCTIONS]
+        )
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(">kind<", text)
+        self.assertIn(">square<", text)
+        self.assertIn('name="strToUpperCase"', text)
+
+    def test_hatches_and_margins_are_reported(self):
+        path = self._sld(
+            "<PolygonSymbolizer><Fill><GraphicFill><Graphic><Mark><WellKnownName>horline</WellKnownName></Mark>"
+            "<Size>12</Size><Rotation>45</Rotation></Graphic></GraphicFill></Fill>"
+            '<VendorOption name="graphic-margin">30</VendorOption></PolygonSymbolizer>'
+        )
+        steps = shapefile_io.normalize_sld(path)
+        self.assertIn(shapefile_io.SLD_STEP_HATCHES, steps)
+        self.assertIn(shapefile_io.SLD_STEP_MARGINS, steps)
+        self.assertNotIn(shapefile_io.SLD_STEP_FIELDS, steps)
+
+    def test_an_sld_geoserver_reads_as_it_is_has_no_steps(self):
+        path = self._sld("<Mark><WellKnownName>circle</WellKnownName></Mark>")
+        self.assertEqual(shapefile_io.normalize_sld(path, {"Other": "other"}), [])
+
+    def test_a_missing_file_has_no_steps(self):
+        self.assertEqual(shapefile_io.normalize_sld("/no/such/file.sld"), [])
+
 if __name__ == "__main__":
     unittest.main()
