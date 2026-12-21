@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core import style_prep  # noqa: E402
+from core import shapefile_io, style_prep  # noqa: E402
 
 
 class NegatedSiblingsTests(unittest.TestCase):
@@ -115,6 +115,40 @@ class ExportableSymbolLayerTests(unittest.TestCase):
     def test_a_raster_marker_of_the_project_is_not_exported_as_it_is(self):
         self.assertNotIn("RasterMarker", style_prep._EXPORTABLE_SYMBOL_LAYERS)
 
+
+
+class SymbolLayerNoteTests(unittest.TestCase):
+    def test_pattern_fills_and_marker_lines_are_noted(self):
+        self.assertEqual(style_prep.symbol_layer_note("PointPatternFill"), style_prep.NOTE_POINT_PATTERN)
+        self.assertEqual(style_prep.symbol_layer_note("MarkerLine"), style_prep.NOTE_MARKER_LINE)
+        self.assertEqual(style_prep.symbol_layer_note("LinePatternFill"), style_prep.NOTE_LINE_PATTERN)
+
+    def test_plain_symbol_layers_are_not_noted(self):
+        for kind in ("SimpleFill", "SimpleLine", "CentroidFill"):
+            self.assertIsNone(style_prep.symbol_layer_note(kind), kind)
+
+    def test_triangle_and_star_markers_are_noted_with_their_mark(self):
+        self.assertIn("triangle markers", style_prep.symbol_layer_note("SimpleMarker", "triangle"))
+        self.assertIn("GeoServer's star mark", style_prep.symbol_layer_note("SimpleMarker", "star"))
+
+    def test_a_replaced_mark_names_what_it_becomes(self):
+        self.assertEqual(
+            style_prep.symbol_layer_note("SimpleMarker", "equilateral_triangle"),
+            "equilateral triangle markers are drawn as GeoServer's triangle mark",
+        )
+        self.assertIn("square mark", style_prep.marker_shape_note("diamond"))
+        self.assertIn("circle mark", style_prep.marker_shape_note("hexagon"))
+
+    def test_marks_geoserver_draws_the_same_are_not_noted(self):
+        for shape in ("circle", "square", "cross", "cross2", "cross_fill", "line", None, ""):
+            self.assertIsNone(style_prep.marker_shape_note(shape), shape)
+
+    def test_every_replaced_marker_shape_is_noted_unless_it_looks_the_same(self):
+        quiet = {"cross2", "cross_fill"}
+        for name, mark in shapefile_io.QGIS_ONLY_MARK_NAMES.items():
+            if mark.startswith("shape://") or name in quiet:
+                continue
+            self.assertIsNotNone(style_prep.marker_shape_note(name), name)
 
 if __name__ == "__main__":
     unittest.main()
